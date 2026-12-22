@@ -2,9 +2,16 @@
   "schema": 1,
   "repository": "huiyu9144/global-blind-box-community",
   "branch": "feed",
-  "revision": "f8f50b09609a8d5e01c5db64e71d77564d031df48a0fa413a01b238fcc9f09d4",
-  "generatedAt": "2026-12-22T10:10:05.500Z",
-  "count": 0,
+  "revision": "7f90b75b8a2882acaaabfacbcf44c240c5a779510314e0d15f04df6fd18fa958",
+  "generatedAt": "2026-12-22T10:24:57.179Z",
+  "count": 1,
   "blockedCount": 0,
-  "shards": []
+  "shards": [
+    {
+      "id": "b",
+      "path": "shards/b.json",
+      "count": 1,
+      "sha256": "d21d3f527266ae5e6022f27511f342c9c753ebdbb8ea8bd423ad49e686eadaa2"
+    }
+  ]
 }
