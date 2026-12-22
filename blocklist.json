@@ -1,6 +1,8 @@
 {
   "version": 1,
-  "blockedIds": [],
+  "blockedIds": [
+    "gbb_bf44d2050e8f72f3f9bad741"
+  ],
   "blockedHashes": [],
   "blockedAuthors": []
 }
