@@ -1,0 +1,24 @@
+name: Guard inbox issue
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  close-stray-issue:
+    if: github.event.issue.number != 1
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Explain and close stray issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh issue comment "$NUMBER" --repo "$REPO" --body "本仓库只使用置顶投稿箱 Issue #1 接收投稿。请通过《全球盲盒》客户端发布，或到 Issue #1 评论区按格式提交；此 Issue 将被自动关闭。"
+          gh issue close "$NUMBER" --repo "$REPO" --reason "not planned"

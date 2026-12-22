@@ -1,0 +1,34 @@
+name: Cleanup processed comments
+
+on:
+  schedule:
+    # 每 6 小时清理一次已折叠超过 24 小时的投稿评论；删除评论不影响已入库 ledger。
+    - cron: '43 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Delete old minimized comments
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INBOX_ISSUE_NUMBER: '1'
+          CLEANUP_AFTER_HOURS: '24'
+          KEEP_AUTHORS: ${{ github.repository_owner }}
+        run: node app/scripts/cleanup-comments.mjs

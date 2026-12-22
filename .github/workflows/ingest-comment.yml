@@ -1,0 +1,188 @@
+name: Ingest submission comment
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  ingest:
+    if: github.event.issue.number == 1 && github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      status: ${{ steps.run.outputs.status }}
+      box_id: ${{ steps.run.outputs.box_id }}
+      reason: ${{ steps.run.outputs.reason }}
+    steps:
+      - name: Checkout trusted scripts (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout feed branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: feed
+          path: feed-repo
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Validate submission
+        id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FEED_REPO_DIR: ${{ github.workspace }}/feed-repo
+          INBOX_ISSUE_NUMBER: '1'
+          MIN_ACCOUNT_AGE_DAYS: '7'
+          MAX_SUBMISSIONS_PER_HOUR: '3'
+          MAX_SUBMISSIONS_PER_DAY: '10'
+        run: node app/scripts/ingest-comment.mjs
+
+      - name: Summarize result
+        if: always() && steps.run.outputs.status != ''
+        env:
+          STATUS: ${{ steps.run.outputs.status }}
+          BOX_ID: ${{ steps.run.outputs.box_id }}
+          REASON: ${{ steps.run.outputs.reason }}
+        run: |
+          {
+            echo "## 投稿处理结果"
+            echo "- 状态：${STATUS}"
+            echo "- 盒子 ID：${BOX_ID:-无}"
+            echo "- 原因：${REASON:-无}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit ledger (append-only)
+        if: steps.run.outputs.status == 'accepted'
+        working-directory: ${{ github.workspace }}/feed-repo
+        env:
+          BOX_ID: ${{ steps.run.outputs.box_id }}
+        run: |
+          set -euo pipefail
+          LEDGER="ledger/${BOX_ID}.json"
+          if [ ! -f "$LEDGER" ]; then
+            echo "ledger file missing: $LEDGER"
+            exit 1
+          fi
+          cp "$LEDGER" /tmp/submission-ledger.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for i in 1 2 3 4 5 6; do
+            git fetch origin feed
+            git reset --hard origin/feed
+            if git cat-file -e "origin/feed:${LEDGER}" 2>/dev/null; then
+              echo "Already ingested concurrently: ${BOX_ID}"
+              exit 0
+            fi
+            cp /tmp/submission-ledger.json "$LEDGER"
+            git add -- "$LEDGER"
+            CHANGED="$(git diff --cached --name-status)"
+            printf '%s\n' "$CHANGED"
+            LINES="$(printf '%s\n' "$CHANGED" | grep -c . || true)"
+            if [ "$LINES" -ne 1 ] || ! printf '%s\n' "$CHANGED" | grep -Eq "^A[[:space:]]+ledger/${BOX_ID}\.json$"; then
+              echo "Unexpected staged change; refusing non-append ledger write."
+              exit 1
+            fi
+            git commit -m "feat(ledger): add ${BOX_ID}"
+            if git push origin HEAD:feed; then
+              echo "Ledger committed: ${BOX_ID}"
+              exit 0
+            fi
+            echo "Push rejected, retrying (attempt ${i})..."
+            sleep $((i * 2))
+          done
+          echo "Failed to push ledger after retries."
+          exit 1
+
+  publish:
+    needs: ingest
+    if: needs.ingest.outputs.status == 'accepted'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: feed-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted scripts (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout feed branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: feed
+          path: feed-repo
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Rebuild static feed
+        working-directory: ${{ github.workspace }}/feed-repo
+        env:
+          BOX_ID: ${{ needs.ingest.outputs.box_id }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for i in 1 2 3 4 5 6; do
+            git fetch origin feed
+            git reset --hard origin/feed
+            node ../app/scripts/build-feed.mjs .
+            git add index.json shards
+            if git diff --cached --quiet; then
+              echo "Feed already up to date."
+              exit 0
+            fi
+            BAD="$(git diff --cached --name-status | grep -Ev '^(A|M|D)[[:space:]]+(index\.json|shards/[0-9a-f]+\.json)$' || true)"
+            if [ -n "$BAD" ]; then
+              echo "Unexpected staged paths:"
+              echo "$BAD"
+              exit 1
+            fi
+            git commit -m "chore(feed): rebuild for ${BOX_ID}"
+            if git push origin HEAD:feed; then
+              echo "Feed rebuilt for ${BOX_ID}"
+              exit 0
+            fi
+            echo "Push rejected, rebuilding from latest feed (attempt ${i})..."
+            sleep $((i * 2))
+          done
+          echo "Failed to publish feed after retries."
+          exit 1
+
+  moderate:
+    needs: ingest
+    if: always() && needs.ingest.outputs.status != '' && needs.ingest.outputs.status != 'ignored'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Collapse processed comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_ID: ${{ github.event.comment.node_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_ID:-}" ]; then
+            echo "No comment node id, skip."
+            exit 0
+          fi
+          gh api graphql \
+            -f query='mutation($id:ID!,$classifier:ReportedContentClassifiers!){minimizeComment(input:{subjectId:$id,classifier:$classifier}){minimizedComment{isMinimized}}}' \
+            -f id="$NODE_ID" \
+            -f classifier=OUTDATED >/dev/null
+          echo "Processed comment minimized."

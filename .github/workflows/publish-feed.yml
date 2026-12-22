@@ -1,0 +1,73 @@
+name: Publish static feed
+
+on:
+  schedule:
+    # 每小时第 17 分钟做一次整体聚合；GitHub Actions cron 可能有数分钟延迟。
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: feed-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout trusted scripts (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout feed branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: feed
+          path: feed-repo
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Run tests
+        working-directory: ${{ github.workspace }}/app
+        run: node --test test/feed.test.mjs
+
+      - name: Rebuild feed from ledger
+        working-directory: ${{ github.workspace }}/feed-repo
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for i in 1 2 3 4 5 6; do
+            git fetch origin feed
+            git reset --hard origin/feed
+            node ../app/scripts/build-feed.mjs .
+            git add index.json shards
+            if git diff --cached --quiet; then
+              echo "Feed already up to date."
+              exit 0
+            fi
+            BAD="$(git diff --cached --name-status | grep -Ev '^(A|M|D)[[:space:]]+(index\.json|shards/[0-9a-f]+\.json)$' || true)"
+            if [ -n "$BAD" ]; then
+              echo "Unexpected staged paths:"
+              echo "$BAD"
+              exit 1
+            fi
+            git commit -m "chore(feed): periodic rebuild"
+            if git push origin HEAD:feed; then
+              echo "Feed rebuilt."
+              exit 0
+            fi
+            echo "Push rejected, retrying (attempt ${i})..."
+            sleep $((i * 2))
+          done
+          echo "Failed to publish feed after retries."
+          exit 1
