@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 开发者处置脚本：block（保留凭证并屏蔽）/ unblock（解除屏蔽）/ delete（删除 ledger 并留下永久墓碑）。
-// 只能通过 workflow_dispatch 由有仓库写权限的开发者运行；输入只做白名单校验，不拼接进 shell。
+// 只能由有仓库写权限的开发者通过 workflow_dispatch 或 Issue #1 所有者指令运行；输入只做白名单校验，不拼接进 shell。
 import fs from 'node:fs'
 import path from 'node:path'
 import { buildFeed, readBlocklist, readLedger } from './lib/feed.mjs'
@@ -46,6 +46,8 @@ if (ACTION === 'block') {
     ledgerRemoved = true
   }
 } else if (ACTION === 'unblock') {
+  // delete 留下的墓碑不可解除；否则相同内容可被重新投稿复活。
+  if (!ledgerExists) fail(`ledger 已删除，${BOX_ID} 的永久墓碑不可 unblock`)
   blockedIds.delete(BOX_ID)
 }
 
