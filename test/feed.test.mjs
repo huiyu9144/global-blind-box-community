@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { checkRateLimit, parseSubmission, validateSubmission, SUBMISSION_MARKER } from '../scripts/lib/schema.mjs'
 import { buildFeed, readLedger } from '../scripts/lib/feed.mjs'
 
@@ -122,6 +124,51 @@ test('buildFeed 只追加可见盒子、按内容分片、支持 blocklist 隐�
   assert.equal(third.index.count, 1)
   assert.equal(third.index.blockedCount, 1)
   assert.equal(readLedger(dir).length, 2, 'blocklist 不能删除 ledger 原记录')
+
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('开发者处置：block 保留凭证并隐藏，unblock 恢复，delete 删凭证并留下永久墓碑', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqmh-mod-'))
+  fs.mkdirSync(path.join(dir, 'ledger'), { recursive: true })
+  const now = new Date('2026-12-22T12:00:00.000Z')
+  const record = validateSubmission(
+    { schema: 1, box: sampleBox({ contents: [{ title: '纸条', body: '内容', hint: '', colors: [] }] }) },
+    { login: 'alice', issueNumber: 1, commentId: 9, createdAt: '2026-12-22T11:00:00.000Z', now },
+  ).record
+  fs.writeFileSync(path.join(dir, 'ledger', `${record.id}.json`), JSON.stringify(record, null, 2) + '\n')
+  fs.writeFileSync(path.join(dir, 'blocklist.json'), JSON.stringify({ version: 1, blockedIds: [], blockedHashes: [], blockedAuthors: [] }, null, 2))
+  buildFeed(dir, { now })
+
+  const runMod = (action) => {
+    const res = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'moderate.mjs')], {
+      cwd: repoRoot,
+      env: { ...process.env, FEED_REPO_DIR: dir, BOX_ID: record.id, MOD_ACTION: action, REASON: '测试处置', ACTOR: 'huiyu9144' },
+      encoding: 'utf8',
+    })
+    assert.equal(res.status, 0, res.stderr || res.stdout)
+    return JSON.parse(res.stdout.trim().split('\n').pop())
+  }
+
+  const blocked = runMod('block')
+  assert.equal(blocked.visibleCount, 0)
+  assert.equal(blocked.blockedCount, 1)
+  assert.equal(fs.existsSync(path.join(dir, 'ledger', `${record.id}.json`)), true, 'block 不删除 ledger')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')).count, 0)
+
+  const unblocked = runMod('unblock')
+  assert.equal(unblocked.visibleCount, 1)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')).count, 1)
+
+  const deleted = runMod('delete')
+  assert.equal(deleted.ledgerRemoved, true)
+  assert.equal(deleted.visibleCount, 0)
+  assert.equal(fs.existsSync(path.join(dir, 'ledger', `${record.id}.json`)), false)
+  assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'blocklist.json'), 'utf8')).blockedIds.includes(record.id), 'delete 留下墓碑防止重投')
+  const logLines = fs.readFileSync(path.join(dir, 'moderation-log.jsonl'), 'utf8').trim().split('\n')
+  assert.equal(logLines.length, 3)
+  assert.equal(JSON.parse(logLines[0]).action, 'block')
 
   fs.rmSync(dir, { recursive: true, force: true })
 })

@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { checkRateLimit, parseSubmission, validateSubmission } from './lib/schema.mjs'
-import { readLedger } from './lib/feed.mjs'
+import { readBlocklist, readLedger } from './lib/feed.mjs'
 
 function writeOutputs(map) {
   const lines = Object.entries(map).map(([k, v]) => `${k}=${String(v ?? '').replace(/\r?\n/g, ' ')}`)
@@ -79,6 +79,13 @@ async function main() {
 
   const ledgerDir = path.join(feedDir, 'ledger')
   const ledgerFile = path.join(ledgerDir, `${validated.id}.json`)
+  const blocklist = readBlocklist(feedDir)
+  if (blocklist.blockedIds.includes(validated.id)) {
+    return finish('invalid', { boxId: validated.id, reason: '该盒子已被开发者屏蔽或删除，不能再次投稿' })
+  }
+  if (blocklist.blockedAuthors.includes(login)) {
+    return finish('invalid', { boxId: validated.id, reason: '该 GitHub 账号已被开发者禁止投稿' })
+  }
   if (fs.existsSync(ledgerFile)) return finish('duplicate', { boxId: validated.id, reason: 'same box already exists' })
 
   let existing = []

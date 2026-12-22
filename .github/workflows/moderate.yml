@@ -1,0 +1,92 @@
+name: Moderate a box
+
+on:
+  workflow_dispatch:
+    inputs:
+      box_id:
+        description: '要处置的盒子 ID（gbb_ 加 24 位十六进制）'
+        required: true
+        type: string
+      action:
+        description: '处置动作：block=屏蔽（保留凭证，可恢复）；unblock=解除屏蔽；delete=删除并留墓碑'
+        required: true
+        type: choice
+        default: block
+        options:
+          - block
+          - unblock
+          - delete
+      reason:
+        description: '处置原因（写入审计日志，可选）'
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: feed-publish
+  cancel-in-progress: false
+
+jobs:
+  moderate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout trusted scripts (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout feed branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: feed
+          path: feed-repo
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Apply moderation and rebuild feed
+        working-directory: ${{ github.workspace }}/feed-repo
+        env:
+          BOX_ID: ${{ inputs.box_id }}
+          MOD_ACTION: ${{ inputs.action }}
+          REASON: ${{ inputs.reason }}
+          ACTOR: ${{ github.actor }}
+          FEED_REPO_DIR: ${{ github.workspace }}/feed-repo
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for i in 1 2 3 4 5 6; do
+            git fetch origin feed
+            git reset --hard origin/feed
+            node ../app/scripts/moderate.mjs
+            git add -A -- blocklist.json moderation-log.jsonl ledger index.json shards
+            if git diff --cached --quiet; then
+              echo "No feed changes (already in desired state)."
+              exit 0
+            fi
+            BAD="$(git diff --cached --name-status \
+              | grep -Ev '^(A|M|D)[[:space:]]+(blocklist\.json|moderation-log\.jsonl|index\.json|shards/[0-9a-f]+\.json)$' \
+              | grep -Ev "^D[[:space:]]+ledger/${BOX_ID}\\.json$" || true)"
+            if [ -n "$BAD" ]; then
+              echo "Unexpected staged paths:"
+              echo "$BAD"
+              exit 1
+            fi
+            git commit -m "chore(moderation): ${MOD_ACTION} ${BOX_ID}"
+            if git push origin HEAD:feed; then
+              echo "Moderation applied: ${MOD_ACTION} ${BOX_ID}"
+              exit 0
+            fi
+            echo "Push rejected, retrying from latest feed (attempt ${i})..."
+            sleep $((i * 2))
+          done
+          echo "Failed to publish moderation after retries."
+          exit 1
