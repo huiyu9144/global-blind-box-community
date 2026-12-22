@@ -31,4 +31,17 @@
 - 同一 GitHub 账号每小时最多 3 条、每天最多 10 条，账号需注册满 7 天。
 - 违规内容由开发者通过 Actions → Moderate a box 屏蔽或删除，并自动同步到所有客户端。
 
+### 开发者处置（仅仓库所有者）
+
+也可以在 Issue #1 下直接评论指令（只有仓库所有者评论会被执行，评论处理后自动折叠）：
+
+````markdown
+<!-- qqmh:moderate:v1 -->
+```json
+{"schema":1,"action":"block","boxId":"gbb_xxxxxxxxxxxxxxxxxxxxxxxx","reason":"原因"}
+```
+````
+
+`action` 可选 `block`（保留凭证并隐藏）、`unblock`（恢复显示）、`delete`（删除 ledger 并留永久墓碑，防止重投）。
+
 客户端读取地址：`https://raw.githubusercontent.com/huiyu9144/global-blind-box-community/feed/index.json`

@@ -25,6 +25,7 @@ jobs:
           set -euo pipefail
           if gh issue view 1 --repo "$REPO" >/dev/null 2>&1; then
             echo "Issue #1 already exists."
+            gh issue pin 1 --repo "$REPO" >/dev/null 2>&1 || true
             exit 0
           fi
           EXISTING="$(gh issue list --repo "$REPO" --state all --limit 1 --json number --jq '.[0].number // 0')"

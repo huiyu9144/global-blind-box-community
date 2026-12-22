@@ -1,0 +1,95 @@
+name: Moderate via inbox comment
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: feed-publish
+  cancel-in-progress: false
+
+jobs:
+  moderate:
+    # 只允许仓库所有者（开发者）在唯一投稿箱 #1 下用指令评论触发。
+    if: github.event.issue.number == 1 && github.event.comment.user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - name: Checkout trusted scripts (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout feed branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: feed
+          path: feed-repo
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Parse moderation command
+        id: parse
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: node app/scripts/parse-moderation-comment.mjs
+
+      - name: Apply moderation and rebuild feed
+        if: steps.parse.outputs.action != ''
+        working-directory: ${{ github.workspace }}/feed-repo
+        env:
+          BOX_ID: ${{ steps.parse.outputs.box_id }}
+          MOD_ACTION: ${{ steps.parse.outputs.action }}
+          REASON: ${{ steps.parse.outputs.reason }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          FEED_REPO_DIR: ${{ github.workspace }}/feed-repo
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for i in 1 2 3 4 5 6; do
+            git fetch origin feed
+            git reset --hard origin/feed
+            node ../app/scripts/moderate.mjs
+            git add -A -- blocklist.json moderation-log.jsonl ledger index.json shards
+            if git diff --cached --quiet; then
+              echo "No feed changes (already in desired state)."
+              exit 0
+            fi
+            BAD="$(git diff --cached --name-status \
+              | grep -Ev '^(A|M|D)[[:space:]]+(blocklist\.json|moderation-log\.jsonl|index\.json|shards/[0-9a-f]+\.json)$' \
+              | grep -Ev "^D[[:space:]]+ledger/${BOX_ID}\\.json$" || true)"
+            if [ -n "$BAD" ]; then
+              echo "Unexpected staged paths:"
+              echo "$BAD"
+              exit 1
+            fi
+            git commit -m "chore(moderation): ${MOD_ACTION} ${BOX_ID}"
+            if git push origin HEAD:feed; then
+              echo "Moderation applied: ${MOD_ACTION} ${BOX_ID}"
+              exit 0
+            fi
+            echo "Push rejected, retrying from latest feed (attempt ${i})..."
+            sleep $((i * 2))
+          done
+          echo "Failed to publish moderation after retries."
+          exit 1
+
+      - name: Collapse moderation command comment
+        if: steps.parse.outputs.action != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_NODE_ID: ${{ github.event.comment.node_id }}
+        run: |
+          gh api graphql \
+            -f query='mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) { minimizedComment { isMinimized } } }' \
+            -F id="$COMMENT_NODE_ID" >/dev/null || echo "Comment collapse skipped."
